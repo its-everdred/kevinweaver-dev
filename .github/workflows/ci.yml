@@ -4,6 +4,10 @@ on:
   push:
     branches: [main]
   pull_request:
+  # The data-bundle workflow dispatches CI on its own refresh branch: a PR opened
+  # with GITHUB_TOKEN gets no pull_request run without a manual approval, and
+  # workflow_dispatch is the documented exception that does run.
+  workflow_dispatch:
 
 # Never use `paths-ignore` on a required check — PRs that touch only ignored paths
 # deadlock forever at "Expected — Waiting for status". Skip work inside the jobs instead.
@@ -60,19 +64,48 @@ jobs:
       - name: first-load budget
         run: if [ -f scripts/ci/check-first-load.mjs ]; then node scripts/ci/check-first-load.mjs; else echo "no first-load checker yet - skipping"; fi
 
+  # Refresh PRs auto-merge, so a data/bundle-* branch may touch only the
+  # generated bundle. Any other file, from a stray commit or a pipeline bug,
+  # fails ci-ok and stops the merge. Weakening this check means editing
+  # .github/, which CODEOWNERS routes to a human review.
+  data-bundle-scope:
+    name: data-bundle-scope
+    if: startsWith(github.head_ref || github.ref_name, 'data/bundle-')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+
+      - name: Assert only bundle files changed
+        run: |
+          outside="$(git diff --name-only origin/main...HEAD \
+            | grep -vE '^(public/data/v1/|data/\.pipeline-state\.json$)' || true)"
+          if [ -n "$outside" ]; then
+            echo "::error::data/bundle-* branch changes files outside the bundle:"
+            echo "$outside"
+            exit 1
+          fi
+          echo "only bundle files changed"
+
   # Single aggregator so branch protection has exactly one stable required check to
   # name, regardless of how the matrix above evolves. `if: always()` so it still
   # reports when an upstream job is skipped or cancelled.
   ci-ok:
     name: ci-ok
     runs-on: ubuntu-latest
-    needs: [verify]
+    needs: [verify, data-bundle-scope]
     if: always()
     steps:
       - name: Assert no upstream failure
         run: |
-          echo "verify=${{ needs.verify.result }}"
-          case "${{ needs.verify.result }}" in
-            success|skipped) echo "ci-ok" ;;
-            *) echo "upstream job failed or was cancelled" >&2; exit 1 ;;
-          esac
+          for result in "${{ needs.verify.result }}" "${{ needs.data-bundle-scope.result }}"; do
+            echo "result=$result"
+            case "$result" in
+              success|skipped) ;;
+              *) echo "upstream job failed or was cancelled" >&2; exit 1 ;;
+            esac
+          done
+          echo "ci-ok"

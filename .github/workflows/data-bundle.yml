@@ -16,9 +16,11 @@ on:
 
 permissions:
   # contents: write to push the data/bundle-* branch; pull-requests: write so
-  # the workflow can open and update the data-bundle PR via gh.
+  # the workflow can open and update the data-bundle PR via gh; actions: write
+  # to dispatch CI on the refresh branch (see the commit step).
   contents: write
   pull-requests: write
+  actions: write
 
 concurrency:
   group: data-bundle
@@ -153,6 +155,24 @@ jobs:
           node scripts/pipeline/budget.ts --markdown \
             | tee -a "$GITHUB_STEP_SUMMARY" > "$RUNNER_TEMP/budget-report.md"
 
+      # The repository is public, so pushing the branch already publishes it:
+      # the scan has to run before the push, not at merge time. It greps the
+      # files themselves because .gitattributes marks them -diff, which makes
+      # git diff print nothing scannable. It fails on the literal CONTRIB_TOKEN
+      # value and on any GitHub token shape, and never prints the match.
+      - name: refuse to publish secrets
+        if: ${{ github.event.inputs.dry_run != 'true' }}
+        env:
+          CONTRIB_TOKEN: ${{ secrets.CONTRIB_TOKEN }}
+        run: |
+          paths=(public/data/v1 data/.pipeline-state.json)
+          if grep -rqF -- "$CONTRIB_TOKEN" "${paths[@]}" \
+            || grep -rqE 'gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,}' "${paths[@]}"; then
+            echo "::error::bundle contains a credential; refusing to commit or push"
+            exit 1
+          fi
+          echo "no credentials in bundle"
+
       # Always commit and open a PR: the encoder always rewrites
       # manifest.generatedAt, so an empty staged diff means nothing was promoted
       # - that is a failure, not a no-op, because a silent no-op is how the
@@ -161,9 +181,14 @@ jobs:
       #
       # Cadence: the main ruleset (PR + ci-ok) rejects direct pushes to main, so
       # the bundle lands on a data/bundle-<YYYY-MM-DD> branch and a PR is opened
-      # against main. Auto-merge is enabled on that PR, so it lands on main once
-      # ci-ok is green, with no agent in the loop. The date-scoped branch plus
-      # the early open-PR check keep re-runs and multiple machines idempotent.
+      # against main. Auto-merge is enabled on that PR, pinned to the exact
+      # commit this run made, so it lands on main once ci-ok is green, with no
+      # agent in the loop. A PR opened with GITHUB_TOKEN gets no pull_request CI
+      # run without a manual approval, so CI is dispatched on the branch
+      # instead; its ci-ok check attaches to the same head commit. CI's
+      # data-bundle-scope job fails any refresh branch that touches files
+      # outside the bundle. The date-scoped branch plus the early open-PR check
+      # keep re-runs and multiple machines idempotent.
       - name: commit and open pull request
         if: ${{ github.event.inputs.dry_run != 'true' }}
         env:
@@ -206,7 +231,8 @@ jobs:
             gh pr create --base main --head "$branch" --title "Refresh activity data bundle" --body "$body"
           fi
           pr_number="$(gh pr view "$branch" --json number --jq .number)"
-          gh pr merge "$pr_number" --squash --auto
+          gh pr merge "$pr_number" --squash --auto --match-head-commit "$commit_sha"
+          gh workflow run ci.yml --ref "$branch"
           {
             echo ""
             echo "generatedAt: \`${generated_at}\`"
