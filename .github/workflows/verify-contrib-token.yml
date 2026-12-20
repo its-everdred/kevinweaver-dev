@@ -67,7 +67,21 @@ jobs:
               *)           echo "::error::LEAK ($code): $1"; fail=1 ;;
             esac
           }
-          check "list private repos"    "https://api.github.com/user/repos?visibility=private&per_page=1"
+          # Without repo scope this endpoint can answer 200 with an empty list, so
+          # the status alone proves nothing: only a returned repo is a leak.
+          code=$(curl -s -o repos.json -w '%{http_code}' -H "Authorization: token $T" \
+            "https://api.github.com/user/repos?visibility=private&per_page=1")
+          case "$code" in
+            401|403|404) echo "BLOCKED ($code): list private repos" ;;
+            200)
+              if jq -e 'type == "array" and length == 0' repos.json >/dev/null; then
+                echo "BLOCKED (200, empty list): list private repos"
+              else
+                echo "::error::LEAK (200): list private repos"; fail=1
+              fi ;;
+            *) echo "::error::UNEXPECTED ($code): list private repos"; fail=1 ;;
+          esac
+          rm -f repos.json
           check "read OP Labs content"  "https://api.github.com/repos/ethereum-optimism/optimism/contents/README.md"
           check "list org private repos" "https://api.github.com/orgs/ethereum-optimism/repos?type=private&per_page=1"
           exit $fail
