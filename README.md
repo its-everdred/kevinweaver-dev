@@ -48,8 +48,9 @@ Tests:
 ## Data
 
 The activity payload under `public/data/v1/` is generated, not hand-written. It is rebuilt
-daily by `.github/workflows/data-bundle.yml`, which commits the result; the commit triggers
-a production deployment through the Vercel Git integration. It can also be run on demand
+daily by `.github/workflows/data-bundle.yml`, which opens a pull request that auto-merges
+once `ci-ok` passes; the merge triggers a production deployment through the Vercel Git
+integration. It can also be run on demand
 from the Actions tab.
 
 Two halves with different auth: an anonymous `git clone` pass driving the animation, and a
